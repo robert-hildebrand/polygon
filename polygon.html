@@ -3915,7 +3915,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     // One cluster of ordinary (red) obstacles: barriers, rolling logs and stacks, alternating sides, spread evenly
     // over the span lo..hi (the whole chunk unless told otherwise) so they never bunch up with a gap after them.
     function pickKind(){
-      const w = { pillar: pit ? 0 : 0.28, stack: difficulty > 0.22 ? 0.18 : 0 }; // no rolling logs on a chunk with a gap: they would roll out over it
+      const w = { pillar: 0.28, stack: difficulty > 0.22 ? 0.18 : 0 };
       w.barrier = 1 - w.pillar - w.stack;
       if(lastKind in w) w[lastKind] *= REPEAT_KIND_WEIGHT; // harder for the same kind to land next to itself
       const r = Math.random() * (w.pillar + w.stack + w.barrier);
