@@ -7,15 +7,18 @@
 //  - CDN files (three.js, fonts): cache-first. They're version-pinned, so a
 //    cached copy never goes stale.
 //  - Icons and the manifest: stale-while-revalidate.
+//  - Audio (.mp3): cache-first, served with Range support. Browsers request
+//    media in byte ranges, which the Cache API can't answer or store.
 //
 // Service workers only run over https:// or http://localhost, not from a
 // file:// URL, and sw.js must sit in the same folder as polygon.html.
 //
-// You rarely need to touch this. The CDN list is read from polygon.html
-// itself at install time, so adding or bumping a library there just works.
-// Bump CACHE only to force every player to rebuild their cache from scratch.
+// The CDN list is read from polygon.html itself at install time, so adding
+// or bumping a library there just works.
+// Bump CACHE to force every player to rebuild their cache. Do this whenever
+// you replace an mp3 or icon, since those are cached until then.
 
-const CACHE = 'polygon-v1';
+const CACHE = 'polygon-v2';
 const PAGE = './polygon.html';
 const EXTRAS = [
   './manifest.webmanifest',
@@ -23,6 +26,8 @@ const EXTRAS = [
   './icon-512.png',
   './icon-maskable-512.png',
   './icon-180.png',
+  './sfx-death.mp3',
+  './music-main.mp3',
 ];
 // Only used if scanning polygon.html for CDN files finds none (say, its markup changes).
 const FALLBACK_LIBS = [
@@ -107,6 +112,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
 
   if (url.origin === location.origin) {
+    if (/\.mp3$/.test(url.pathname)) {
+      event.respondWith(audioCacheFirst(req));
+      return;
+    }
     if (req.mode === 'navigate') {
       if (isGamePage(url)) event.respondWith(networkFirstPage(event));
       return;
@@ -148,13 +157,47 @@ async function cacheFirst(req) {
   return res;
 }
 
+async function audioCacheFirst(req) {
+  const cache = await caches.open(CACHE);
+  let res = await cache.match(req.url, { ignoreVary: true });
+  if (!res) {
+    try {
+      res = await fetch(req.url); // always the full file, never a range
+    } catch (err) {
+      return Response.error();
+    }
+    if (res.status === 200) cache.put(req.url, res.clone());
+  }
+  return serveRange(req, res);
+}
+
+async function serveRange(req, res) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '');
+  if (!m || res.status !== 200) return res;
+  const buf = await res.arrayBuffer();
+  const size = buf.byteLength;
+  const start = m[1] === '' ? Math.max(size - Number(m[2]), 0) : Number(m[1]);
+  const end = m[1] === '' || m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  if (start > end || start >= size) {
+    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  }
+  return new Response(buf.slice(start, end + 1), {
+    status: 206,
+    headers: {
+      'Content-Type': res.headers.get('Content-Type') || 'audio/mpeg',
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Content-Length': String(end - start + 1),
+    },
+  });
+}
+
 async function staleWhileRevalidate(event) {
   const req = event.request;
   const cache = await caches.open(CACHE);
   const hit = await cache.match(req, { ignoreVary: true });
   const net = fetch(req)
     .then((res) => {
-      if (res.ok && res.type === 'basic') cache.put(req, res.clone());
+      if (res.status === 200 && res.type === 'basic') cache.put(req, res.clone());
       return res;
     })
     .catch(() => null);

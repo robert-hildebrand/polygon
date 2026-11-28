@@ -1,0 +1,24 @@
+services:
+  - type: web
+    runtime: static
+    name: thepolygongame
+    staticPublishPath: .
+    routes:
+      # The game file is polygon.html, so serve it at the site root.
+      - type: rewrite
+        source: /
+        destination: /polygon.html
+    headers:
+      # Updates reach players right away. The service worker handles offline.
+      - path: /polygon.html
+        name: Cache-Control
+        value: no-cache
+      - path: /sw.js
+        name: Cache-Control
+        value: no-cache
+      - path: /manifest.webmanifest
+        name: Cache-Control
+        value: no-cache
+      - path: /*.mp3
+        name: Cache-Control
+        value: public, max-age=86400
