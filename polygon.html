@@ -1330,8 +1330,21 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const upChecksAllowed = () => (turnCount <= 4 && isScheduledTurn(turnCount)) || !hadSavedTier;
   let renderScaleIdx = loadScaleIdx(); // start where this device settled last time; if unknown, at the cheapest tier
   let scaleOverride = null; // set by the profiler's [3] key to pin a scale for testing; null = automatic
+  /* LOW-END MODE, only for a phone that stays under ~25fps at the lowest tier. Level 1 shrinks the shadow map to 1024,
+     level 2 also draws at 0.8x of the lowest tier (0.4). Shadows and bloom stay on. A phone that runs fine never gets here. */
+  const LOW_END_KEY = 'polygon.lowEnd', LOW_END_KEEP_MS = 30 * 60 * 1000;
+  const LOW_END_SLOW_FRAME_MS = 40, LOW_END_SLOW_SECONDS = 6, LOW_END_HOLD_SECONDS = 10;
+  const LOW_END_SCALE_MULT = 0.8, LOW_END_SHADOW_SIZE = 1024;
+  let lowEnd = (() => { try{ const v = JSON.parse(localStorage.getItem(LOW_END_KEY)); if(v && v.until > Date.now() && v.lvl > 0) return Math.min(v.lvl, 2); }catch(e){} return 0; })();
+  function saveLowEnd(){
+    try{
+      if(lowEnd > 0) localStorage.setItem(LOW_END_KEY, JSON.stringify({ lvl: lowEnd, until: Date.now() + LOW_END_KEEP_MS }));
+      else localStorage.removeItem(LOW_END_KEY);
+    }catch(e){}
+  }
+  const lowScaleMult = () => (scaleOverride === null && lowEnd >= 2 && renderScaleIdx === RENDER_SCALES.length - 1) ? LOW_END_SCALE_MULT : 1;
   function applyRenderScale(){
-    const s = scaleOverride !== null ? scaleOverride : RENDER_SCALES[renderScaleIdx];
+    const s = (scaleOverride !== null ? scaleOverride : RENDER_SCALES[renderScaleIdx]) * lowScaleMult();
     const w = window.innerWidth, h = window.innerHeight;
     const pr = BASE_PIXEL_RATIO * s;
     // Render targets must be whole pixels, and the size includes the
@@ -1431,7 +1444,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     const f = (v) => v.toFixed(1);
     let hint = '';
     if(ms > 18) hint = (ms - js - sub > 4) ? '\n=> mostly waiting on the GPU' : '\n=> mostly CPU';
-    const sc = scaleOverride === null ? RENDER_SCALES[renderScaleIdx] : scaleOverride;
+    const sc = scaleOverride === null ? RENDER_SCALES[renderScaleIdx] * lowScaleMult() : scaleOverride;
     perf.textEl.textContent =
       'fps ' + Math.round(1000 / ms) + '   frame ' + f(ms) + 'ms   worst ' + f(perf.worstMs) + '\n' +
       'js ' + f(js) + 'ms (worst ' + f(perf.worstJs) + ')   submit ' + f(sub) + 'ms (worst ' + f(perf.worstSubmit) + ')\n' +
@@ -1439,7 +1452,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
       'draw calls ' + info.calls + '   tris ' + Math.round(info.triangles / 1000) + 'k\n' +
       'canvas ' + cv.width + 'x' + cv.height + '   scene scale ' + Math.round(sc * 100) + '%' + (scaleOverride === null ? ' (auto)' : ' (pinned)') + '   pixel ratio ' + BASE_PIXEL_RATIO.toFixed(2) + '\n' +
       'depth buffer ' + (sceneDepthBits ? sceneDepthBits + '-bit' : '? bit') + '   camera near ' + camera.near + '\n' +
-      'calibration: ' + calibrationInfo + '\n' +
+      'calibration: ' + calibrationInfo + '   low-end level ' + lowEnd + '\n' +
       'bloom prefilter ' + (bloomPrefilterActive ? 'on' : 'OFF (fell back)') + '   floor band fade ' + (floorBandFadeActive ? 'on' : 'OFF (fell back)') + '   fxaa ' + (fxaaPass ? 'loaded' : 'MISSING') + hint;
     perf.frames = 0; perf.sumMs = perf.sumJs = perf.sumSubmit = 0; perf.shownAt = now;
     if(now - perf.worstSince > 3000){ perf.worstMs = perf.worstJs = perf.worstSubmit = perf.chunkWorst = 0; perf.worstSince = now; }
@@ -1489,6 +1502,14 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   // normalBias offsets along the surface normal instead of along the
   // light's view depth - it targets shadow acne specifically.
   sun.shadow.normalBias = 0.028;
+  function applyShadowSize(){
+    const size = lowEnd >= 1 ? LOW_END_SHADOW_SIZE : (isMobile ? 2048 : 4096);
+    sun.shadow.normalBias = lowEnd >= 1 ? 0.042 : 0.028; // texels are twice as big at 1024, so push further along the normal to keep acne away
+    if(sun.shadow.mapSize.x === size) return;
+    sun.shadow.mapSize.set(size, size);
+    if(sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map = null; } // three rebuilds it at the new size next frame
+  }
+  applyShadowSize(); // a phone remembered as low-end starts with the small map
   scene.add(sun);
   scene.add(sun.target);
   // The light always sits at this same fixed offset from wherever it's
@@ -3781,7 +3802,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
       const x = trackCenterAt(r.z) + r.off, y = glideDatum(zn, x, r.z) + r.h;
       // any part of the ball touching the ring counts as going through it
       if(Math.hypot(bx - x, by - y) < GLIDE_RING_R + BALL_RADIUS*0.75){
-        addFlow(1.6); // a pass adds flow like a clean obstacle pass; a miss adds none
+        addPassFlow(1.6); // a pass adds flow like a clean obstacle pass; a miss adds none
         if(!g.wingless) g.gvy = Math.max(g.gvy, 3.5);
         r.state = 1; // only this ring glows and pulses
         r.t0 = runTime;
@@ -4181,6 +4202,8 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const input = { jumpQueued:false, slamQueued:false };
 
   const FLOW_MAX = 14;
+  const FLOW_PASS_MULT = 2; // scales every hazard-pass bonus (obstacles, beams, gaps, glider rings); edge-hugging is not scaled
+  const addPassFlow = (amount) => addFlow(amount * FLOW_PASS_MULT);
   const LEVEL_SPEED_STEP = 2.2;  // permanent forward-speed bump baked in per flow level gained
   const LEVEL_SHIMMER_TIME = 0.55; // how long the bar shimmers at full before it rolls over
   const SHIMMER_START_FLOW = FLOW_MAX - 1; // bar starts shimmering a full point early, not just in the last instant before rollover
@@ -5604,7 +5627,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
 
         if(state==='playing' && c.pit && !c.pit.cleared && ball.z > c.pit.end){
           c.pit.cleared = true;
-          addFlow(ball.heightAboveGround < 2.0 ? 2.2 : 1.4); // tighter timing = bigger reward
+          addPassFlow(ball.heightAboveGround < 2.0 ? 2.2 : 1.4); // tighter timing = bigger reward
         }
 
         if(c.gate && !c.gate.triggered && ball.z > c.gate.z){
@@ -5642,7 +5665,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
               triggerCrash('overhead');
             } else if(!o.passed && ball.z > o.z){
               o.passed = true;
-              addFlow(1.2); // under it low and clean, or over the top
+              addPassFlow(1.2); // under it low and clean, or over the top
             }
             // The support posts stand ground to beam height: a
             // hazard at any height below their top, so a jump
@@ -5675,9 +5698,9 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
                 // extra reward for jumping straight over it (centered) vs.
                 // just happening to be airborne while passing
                 const centered = dx < o.w*0.22;
-                addFlow(centered ? 1.6 : 1.1);
+                addPassFlow(centered ? 1.6 : 1.1);
               }
-              else if(clearance < NEAR_MISS_GAP) addFlow(0.8); // hugged it going by
+              else if(clearance < NEAR_MISS_GAP) addPassFlow(0.8); // hugged it going by
             }
           }
         }
@@ -6001,6 +6024,22 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const tierBlockedUntil = new Array(RENDER_SCALES.length).fill(0);
   const tierFails = new Array(RENDER_SCALES.length).fill(0);
   let resolutionIsLever = false; // becomes true once a drop has measurably helped; see the double step below
+  let lowSlow = 0, lowHoldUntil = 0;
+  function setLowEnd(n){
+    lowEnd = n; saveLowEnd();
+    applyShadowSize();
+    applyRenderScale();
+  }
+  // Steps up one level after a few seconds of play under ~25fps at the lowest tier, then waits before judging again.
+  function lowEndCheck(dt){
+    if(state !== 'playing' || paused || renderScaleIdx !== RENDER_SCALES.length - 1 || lowEnd >= 2){ lowSlow = 0; return; }
+    if(smoothedFrameMs <= LOW_END_SLOW_FRAME_MS || controllerClock < lowHoldUntil){ lowSlow = 0; return; }
+    lowSlow += dt;
+    if(lowSlow > LOW_END_SLOW_SECONDS){
+      setLowEnd(lowEnd + 1);
+      lowSlow = 0; lowHoldUntil = controllerClock + LOW_END_HOLD_SECONDS;
+    }
+  }
   function updateAdaptiveQuality(dt, rawMs){
     if(!ADAPTIVE_QUALITY || scaleOverride !== null || calibrating) return;
     // Ignore the first couple of seconds - shader compilation and the
@@ -6037,6 +6076,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     }
 
 
+    lowEndCheck(dt);
     if(smoothedFrameMs > 19){          // sustained under ~52fps (was 22ms / ~45fps, which let a visibly choppy game sit at full resolution)
       fastStreak = 0; slowStreak += dt;
       if(slowStreak > 1.0 && renderScaleIdx < RENDER_SCALES.length-1 && controllerClock >= noDropUntil){
@@ -6200,6 +6240,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
         const r = (hadSavedTier || afterRun ? calibrateNear : calibrateScaleIdx)(renderScaleIdx, (i) => { renderScaleIdx = i; applyRenderScale(); return timeFramesMs(); },
                                     RENDER_SCALES, CAL_TARGET_MS, () => performance.now(), floorIdx);
         renderScaleIdx = r.idx; applyRenderScale(); saveScaleIdx();
+        if(lowEnd > 0 && renderScaleIdx < RENDER_SCALES.length - 1) setLowEnd(0); // sharper than the lowest tier: not low-end
         calibrationInfo = 'tier ' + r.idx + ' (' + RENDER_SCALES[r.idx] + 'x) at ' + r.ms.toFixed(1) + 'ms, ' + r.trace.length + ' timings in ' + Math.round(performance.now() - t0) + 'ms';
       }catch(err){ calibrationInfo = 'failed: ' + err; }
       calibrating = false; calibrationDone = true;
