@@ -202,6 +202,49 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     transition:opacity .35s ease, transform .35s ease;
   }
   #shape-toast.show{ opacity:0.9; transform:translate(-50%,-50%) scale(1); }
+  /* Flow level-up: a big number banner, two rings and an amber edge glow, plus a burst on the bar, so a new level reads as an
+     event (the small numbers beside the bar were easy to miss). Everything uses the current shape's colours. */
+  #level-up{
+    position:fixed; top:27%; left:50%; z-index:8; pointer-events:none; opacity:0;
+    transform:translate(-50%,-50%); text-align:center;
+    font-family:'Bricolage Grotesque', sans-serif; font-weight:800; text-transform:uppercase;
+  }
+  #level-up.go{ animation:luLife 1.3s ease-out both; }
+  .lu-tag{ font-size:10px; letter-spacing:.34em; margin-right:-.34em; color:var(--amber); }
+  .lu-num{
+    font-size:42px; line-height:1; margin:1px 0 3px;
+    background:linear-gradient(135deg, var(--amber), var(--coral)); -webkit-background-clip:text; background-clip:text; color:transparent;
+    filter:drop-shadow(0 0 6px rgba(var(--amber-rgb),0.45));
+  }
+  #level-up.go .lu-num{ animation:luNum .45s cubic-bezier(.2,1.5,.4,1) both; }
+  .lu-sub{ font-size:10px; letter-spacing:.3em; margin-right:-.3em; color:var(--ink); opacity:.7; }
+  .lu-ring{
+    position:absolute; left:50%; top:50%; width:80px; height:80px; margin:-40px 0 0 -40px;
+    border-radius:50%; border:2px solid var(--amber); opacity:0;
+  }
+  #level-up.go .lu-ring{ animation:luRing .6s ease-out both; }
+  #level-up.go .lu-ring.two{ animation-delay:.16s; }
+  #level-flash{
+    position:fixed; inset:0; z-index:4; pointer-events:none; opacity:0;
+    background:radial-gradient(ellipse at 50% 45%, transparent 50%, rgba(var(--amber-rgb),0.16) 100%);
+  }
+  #level-flash.go{ animation:luFlash .6s ease-out both; }
+  #flow-wrap.burst{ animation:flowBurst .6s ease-out; }
+  @keyframes luLife{
+    0%   { opacity:0; transform:translate(-50%,-50%) scale(.7); }
+    12%  { opacity:.9; transform:translate(-50%,-50%) scale(1.08); }
+    26%  { opacity:.9; transform:translate(-50%,-50%) scale(1); }
+    70%  { opacity:.9; transform:translate(-50%,-49%) scale(1); }
+    100% { opacity:0; transform:translate(-50%,-56%) scale(1); }
+  }
+  @keyframes luNum{ 0%{ transform:translateY(55%) scale(.5); opacity:0; } 100%{ transform:none; opacity:1; } }
+  @keyframes luRing{ 0%{ transform:scale(.4); opacity:.55; } 100%{ transform:scale(2.2); opacity:0; } }
+  @keyframes luFlash{ 0%{ opacity:0; } 18%{ opacity:1; } 100%{ opacity:0; } }
+  @keyframes flowBurst{
+    0%   { box-shadow:0 0 0 0 rgba(var(--amber-rgb),0.7); transform:scale(1); }
+    35%  { transform:scale(1.1); }
+    100% { box-shadow:0 0 0 10px rgba(var(--amber-rgb),0); transform:scale(1); }
+  }
   #tilt-line{
     position:absolute; left:-20%; top:50%; width:140%; height:2px;
     background:linear-gradient(90deg, transparent, var(--amber), transparent);
@@ -361,7 +404,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
 
   /* ---------- Developer mode ---------- */
   #dev-tap-zone{
-    position:fixed; left:0; bottom:0; width:46px; height:46px;
+    position:fixed; left:0; bottom:0; width:32px; height:32px;
     z-index:30; /* above everything, including the pause button */
   }
   #dev-panel{
@@ -602,8 +645,10 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   .qbtn::after{ content:''; position:absolute; inset:-1px; border-radius:50%; border:1.5px solid var(--amber); opacity:0; pointer-events:none; }
   @keyframes ringOut{ 0%{ transform:scale(1); opacity:.8; } 100%{ transform:scale(2); opacity:0; } }
   @media (hover:hover){ .qbtn.open:hover{ rotate:0deg; } }
+  /* A phone with "remove animations" (or a power-saving mode) on reports reduced motion, and the old rule here switched every
+     entrance and tap animation off, so they only played "sometimes". Now they still play once; only endless loops are cut to one pass. */
   @media (prefers-reduced-motion: reduce){
-    #over-overlay.enter *, #start-overlay *, #pause-overlay.enter > *, #btn-share::after, .btn:not(.ghost)::after, .opt-btn, .opt-btn::after{ animation:none !important; }
+    #over-overlay.enter *, #start-overlay *, #pause-overlay.enter > *, #btn-share::after, .btn:not(.ghost)::after, .opt-btn, .opt-btn::after{ animation-iteration-count:1 !important; }
   }
   #confetti{ position:fixed; inset:0; z-index:11; pointer-events:none; width:100%; height:100%; }
 
@@ -797,6 +842,8 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   </div>
 </div>
 <div id="shape-toast"></div>
+<div id="level-flash"></div>
+<div id="level-up" aria-hidden="true"><div class="lu-ring"></div><div class="lu-ring two"></div><div class="lu-tag">Flow level</div><div class="lu-num" id="lu-num">2</div><div class="lu-sub">Speed up</div></div>
 <div id="vignette"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -833,7 +880,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   // 14 gave only ~3.27 units. The hills here (see heightAt) swing
   // several units over a span as short as one jump's own horizontal
   // distance.
-  const JUMP_IMPULSE   = 15.5;
+  const JUMP_IMPULSE   = 13.7; // was 15.5, then 14.3: peak now 3.13 (4.0 originally). Airtime and carry fall with it, and level generation reads this value, so gaps and clearances follow.
   // TUNED: still felt a bit too high/floaty even after the two slope
   // fixes below.
   const FLIGHT_DURATION = 2 * JUMP_IMPULSE / GRAVITY;
@@ -1373,7 +1420,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     shadows:true, bloom:true, bands:true, edges:true, fxaa:true, lockIdx:0
   };
   const PERF_LOCKS = [null].concat(RENDER_SCALES); // auto, then every tier from sharpest to cheapest
-  const PERF_LOCK_NAMES = ['auto', '100%', '75%', '50%'];
+  const PERF_LOCK_NAMES = ['auto'].concat(RENDER_SCALES.map(v => Math.round(v * 100) + '%'));
   function perfToggle(n){
     if(n === 1){ perf.shadows = !perf.shadows; applyFeatureFlags(); }
     else if(n === 2){
@@ -3812,7 +3859,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
       const x = trackCenterAt(r.z) + r.off, y = glideDatum(zn, x, r.z) + r.h;
       // any part of the ball touching the ring counts as going through it
       if(Math.hypot(bx - x, by - y) < GLIDE_RING_R + BALL_RADIUS*0.75){
-        addPassFlow(1.6); // a pass adds flow like a clean obstacle pass; a miss adds none
+        addPassFlow(1.2); // a pass adds flow like a clean obstacle pass; a miss adds none
         if(!g.wingless) g.gvy = Math.max(g.gvy, 3.5);
         r.state = 1; // only this ring glows and pulses
         r.t0 = runTime;
@@ -4213,8 +4260,12 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const input = { jumpQueued:false, slamQueued:false };
 
   const FLOW_MAX = 14;
-  const FLOW_PASS_MULT = 2; // scales every hazard-pass bonus (obstacles, beams, gaps, glider rings); edge-hugging is not scaled
-  const addPassFlow = (amount) => addFlow(amount * FLOW_PASS_MULT);
+  const FLOW_PASS_MULT = 1.4; // scales every hazard-pass bonus (obstacles, beams, gaps, glider rings); edge-hugging is not scaled
+  // Every flow gain is scaled down as the flow level climbs, so levels take longer to earn the higher you are:
+  // x1 at level 1, 0.87 at level 2, 0.69 at level 4, 0.57 at level 6, never below FLOW_LEVEL_FLOOR (reached at level 11).
+  const FLOW_LEVEL_FALLOFF = 0.15, FLOW_LEVEL_FLOOR = 0.4;
+  const levelFlowScale = () => Math.max(FLOW_LEVEL_FLOOR, 1 / (1 + FLOW_LEVEL_FALLOFF * ((ball ? ball.flowLevel : 1) - 1)));
+  const addPassFlow = (amount) => addFlow(amount * FLOW_PASS_MULT * levelFlowScale());
   const LEVEL_SPEED_STEP = 2.2;  // permanent forward-speed bump baked in per flow level gained
   const LEVEL_SHIMMER_TIME = 0.55; // how long the bar shimmers at full before it rolls over
   const SHIMMER_START_FLOW = FLOW_MAX - 1; // bar starts shimmering a full point early, not just in the last instant before rollover
@@ -5329,6 +5380,13 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const flowLvlLo = document.getElementById('flow-lvl-lo');
   const flowLvlHi = document.getElementById('flow-lvl-hi');
   let hudFlowLevel = 1; // tracks what the HUD last displayed, so we only pop on an actual level-up
+  const levelUpEl = document.getElementById('level-up'), levelFlashEl = document.getElementById('level-flash'), flowWrapEl = document.getElementById('flow-wrap');
+  function restartClass(el, cls){ el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); } // plays the animation again even if it is mid-way
+  function showLevelUp(level){
+    document.getElementById('lu-num').textContent = level;
+    restartClass(levelUpEl, 'go'); restartClass(levelFlashEl, 'go'); restartClass(flowWrapEl, 'burst');
+  }
+  function hideLevelUp(){ levelUpEl.classList.remove('go'); levelFlashEl.classList.remove('go'); }
   // .pop overrides the badge's idle "breathing" animation while it plays,
   // so it has to come back off once the pop finishes
   flowBadge.addEventListener('animationend', (e)=>{
@@ -5453,7 +5511,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
           ball.edgeFlowTimer += dt;
           if(ball.edgeFlowTimer > 0.4){
             ball.edgeFlowTimer = 0;
-            addFlow(0.3);
+            addFlow(0.3 * levelFlowScale());
           }
         } else {
           ball.edgeFlowTimer = 0;
@@ -5764,7 +5822,10 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     // ramp's rising run-up actually lifts the ball while it's still
     // grounded and rolling toward the launch point.
     const groundY = effectiveGroundYAt(ball.x, ball.z);
-    const showRawFall = state==='crashing' || ball.fallingOff || !onTrack;
+    // meltCrash is in the test because the melt's last frame calls endRun(), which flips state to 'gameover' part-way through this
+    // function. Without it the sunken ball was lifted back to the surface for that frame: invisible (faded out), but its flattened
+    // shape still cast a shadow, which showed up right after the melt.
+    const showRawFall = state==='crashing' || meltCrash || ball.fallingOff || !onTrack;
     // While airborne, the ball is drawn at its ballistic height above
     // its launch ground, the same reference the landing and obstacle
     // checks use.
@@ -6010,7 +6071,9 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     // level only ever climbs - the numbers flanking the bar are "current"
     // and "next", and pop once when a rollover actually happens
     if(ball.flowLevel !== hudFlowLevel){
+      const levelledUp = ball.flowLevel > hudFlowLevel;
       hudFlowLevel = ball.flowLevel;
+      if(levelledUp && state === 'playing') showLevelUp(ball.flowLevel); else hideLevelUp(); // a restart drops the level back to 1: clear any banner still showing
       flowLvlLo.classList.remove('pop'); void flowLvlLo.offsetWidth; flowLvlLo.classList.add('pop');
       flowLvlHi.classList.remove('pop'); void flowLvlHi.offsetWidth; flowLvlHi.classList.add('pop');
     }
