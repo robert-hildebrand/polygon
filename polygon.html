@@ -1309,13 +1309,13 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
      work. This is the one lever that moves GPU cost, and on a weak phone the
      GPU is usually what's actually short. */
   const ADAPTIVE_QUALITY = true;
-  const RENDER_SCALES = [1, 0.85, 0.72, 0.6, 0.5];
+  const RENDER_SCALES = [1, 0.9, 0.85, 0.8, 0.72, 0.6, 0.5];
   // Was capped at 1 on phones. A phone's real ratio is around 2.6-3, so
   // that drew the 3D scene at roughly a third of the screen's linear
   // resolution and let the browser stretch it: measured on a real
   // screenshot.
   const BASE_PIXEL_RATIO = Math.min(window.devicePixelRatio, isMobile ? 2 : 1.5);
-  const SCALE_STORE_KEY = 'polygon.scaleIdx2'; // 2: tiers are relative to a new, sharper ceiling, so an index saved under the old one would mean something different
+  const SCALE_STORE_KEY = 'polygon.scaleIdx3'; // saved as an index, so the key changes whenever RENDER_SCALES gains or loses a tier
   function loadScaleIdx(){
     try{ const v = parseInt(localStorage.getItem(SCALE_STORE_KEY), 10); if(v >= 0 && v < RENDER_SCALES.length) return v; }catch(e){}
     return RENDER_SCALES.length - 1; // nothing remembered: start at the cheapest (smooth on any device); calibration moves it up within a moment
@@ -1323,11 +1323,12 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   function saveScaleIdx(){ try{ localStorage.setItem(SCALE_STORE_KEY, String(renderScaleIdx)); }catch(e){} }
   const hadSavedTier = (() => { try{ return localStorage.getItem(SCALE_STORE_KEY) !== null; }catch(e){ return false; } })();
   // Turn count, per page load (a reload starts it at 1 again): turn 1 is the start screen, each game over starts the next turn.
-  // Turns 1, 2, 4, 7, 11... (gaps grow by 1) are scheduled turns. Only scheduled turns up to 4 (1, 2, 4) may move the resolution up; every other turn only steps down.
-  // Every game over still gets a recheck, but pressing restart cancels one that has not started. No saved tier: always may go up.
+  // Every game over gets a recheck, but pressing restart cancels one that has not started.
   let turnCount = 1;
-  const isScheduledTurn = (n) => { for(let k = 0, v = 1; v <= n; k++, v += k){ if(v === n) return true; } return false; };
-  const upChecksAllowed = () => (turnCount <= 4 && isScheduledTurn(turnCount)) || !hadSavedTier;
+  // Moving the resolution up is allowed on any turn, unless the device is already struggling: in low-end mode, or running
+  // slower than the live controller's own 19ms "too slow" line. Failed tiers stay blocked for a while, which stops a bounce.
+  const deviceIsSlow = () => lowEnd > 0 || smoothedFrameMs > 19;
+  const upChecksAllowed = () => !hadSavedTier || !deviceIsSlow();
   let renderScaleIdx = loadScaleIdx(); // start where this device settled last time; if unknown, at the cheapest tier
   let scaleOverride = null; // set by the profiler's [3] key to pin a scale for testing; null = automatic
   /* LOW-END MODE, only for a phone that stays under ~25fps at the lowest tier. Level 1 shrinks the shadow map to 1024,
@@ -1343,8 +1344,11 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     }catch(e){}
   }
   const lowScaleMult = () => (scaleOverride === null && lowEnd >= 2 && renderScaleIdx === RENDER_SCALES.length - 1) ? LOW_END_SCALE_MULT : 1;
+  const bandDistScale = { value: 1 }; // floor band fade distances shrink with the render scale (see floorMat)
+  const BAND_DIST_POWER = 0.75; // 1 = shrink in step with the scale (fewest shimmer, bands vanish soon); 0 = never shrink. 0.75 gives 50% a fade of about 19 to 45
   function applyRenderScale(){
     const s = (scaleOverride !== null ? scaleOverride : RENDER_SCALES[renderScaleIdx]) * lowScaleMult();
+    bandDistScale.value = Math.pow(s, BAND_DIST_POWER);
     const w = window.innerWidth, h = window.innerHeight;
     const pr = BASE_PIXEL_RATIO * s;
     // Render targets must be whole pixels, and the size includes the
@@ -1368,7 +1372,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     worstMs:0, worstJs:0, worstSubmit:0, chunkWorst:0, chunkLast:0, worstSince:0,
     shadows:true, bloom:true, bands:true, edges:true, fxaa:true, lockIdx:0
   };
-  const PERF_LOCKS = [null, 1, 0.75, 0.5];
+  const PERF_LOCKS = [null].concat(RENDER_SCALES); // auto, then every tier from sharpest to cheapest
   const PERF_LOCK_NAMES = ['auto', '100%', '75%', '50%'];
   function perfToggle(n){
     if(n === 1){ perf.shadows = !perf.shadows; applyFeatureFlags(); }
@@ -1994,16 +1998,19 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   // read near the ball. Near the camera that's a stripe many pixels
   // wide.
   const BAND_GAIN = 0.16;                 // must match tileColor()'s 1.16
+  // These distances are for the 100% tier. A lower scale has fewer pixels per band, so it shimmers sooner:
+  // the shader multiplies both by the render scale to the power BAND_DIST_POWER (at 50% that is about 0.6, so 19 to 45; 100% is unchanged).
   const BAND_FADE_NEAR = 32, BAND_FADE_FAR = 75; // was 45 / 95 — still shimmering in the middle distance, so brought in
   const floorBandUniform = { value: 1 }; // the profiler's [4] key sets this to 0 to show the floor with no bands at all
   floorMat.onBeforeCompile = function(shader){
     shader.uniforms.uBandOn = floorBandUniform;
+    shader.uniforms.uBandDist = bandDistScale;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aBand;\nuniform float uBandOn;')
+      .replace('#include <common>', '#include <common>\nattribute float aBand;\nuniform float uBandOn;\nuniform float uBandDist;')
       .replace('#include <project_vertex>',
         '#include <project_vertex>\n' +
         '#ifdef USE_COLOR\n' +
-        '  float bandFade = (1.0 - smoothstep(' + BAND_FADE_NEAR.toFixed(1) + ', ' + BAND_FADE_FAR.toFixed(1) + ', -mvPosition.z)) * uBandOn;\n' +
+        '  float bandFade = (1.0 - smoothstep(' + BAND_FADE_NEAR.toFixed(1) + ' * uBandDist, ' + BAND_FADE_FAR.toFixed(1) + ' * uBandDist, -mvPosition.z)) * uBandOn;\n' +
         '  vColor *= (1.0 + ' + BAND_GAIN.toFixed(2) + ' * aBand * bandFade) / (1.0 + ' + BAND_GAIN.toFixed(2) + ' * aBand);\n' +
         '#endif');
   };
@@ -2453,6 +2460,9 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   // The base speed at z is the floor, which also covers a dev start far along.
   const RAMP_GAP_MARGIN = 1.1;
   const SECOND_HAZARD_CHANCE = 0.65; // chance a section that already has a hazard gets a cluster of red obstacles too
+  const CLUSTER_MAX = 4;            // most ordinary obstacles one cluster can hold
+  const CLUSTER_MORE_DECAY = 0.75;  // each further obstacle is its own roll, this much less likely than the one before
+  const GAP_RUNUP = 10, GAP_LANDING = 12; // clear space kept before a gap's takeoff and after its far edge when that chunk also gets obstacles
   const EMPTY_CHUNK_FILL = 0.85; // chance a chunk the hazard roll left empty still gets a cluster of obstacles
   const REPEAT_KIND_WEIGHT = 0.25;   // an ordinary obstacle kind right after the same kind is picked at this share of its normal weight
   const REPEAT_HAZARD_REROLL = 0.7;  // chance to reroll a chunk's hazard type when it matches the previous chunk's
@@ -3905,7 +3915,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     // One cluster of ordinary (red) obstacles: barriers, rolling logs and stacks, alternating sides, spread evenly
     // over the span lo..hi (the whole chunk unless told otherwise) so they never bunch up with a gap after them.
     function pickKind(){
-      const w = { pillar: 0.28, stack: difficulty > 0.22 ? 0.18 : 0 };
+      const w = { pillar: pit ? 0 : 0.28, stack: difficulty > 0.22 ? 0.18 : 0 }; // no rolling logs on a chunk with a gap: they would roll out over it
       w.barrier = 1 - w.pillar - w.stack;
       if(lastKind in w) w[lastKind] *= REPEAT_KIND_WEIGHT; // harder for the same kind to land next to itself
       const r = Math.random() * (w.pillar + w.stack + w.barrier);
@@ -3918,10 +3928,10 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
       clusterPlaced = true;
       if(lo === undefined) lo = startZ + 8;
       if(hi === undefined) hi = startZ + CHUNK_LEN - 6;
-      let count = 1
-        + (Math.random() < (0.4 + difficulty*0.45 + 0.35*earlyAmt) ? 1 : 0)
-        + ((difficulty > 0.55 || earlyAmt > 0.5) && Math.random() < 0.3 ? 1 : 0)
-        + (earlyAmt > 0.5 && Math.random() < 0.4 ? 1 : 0); // a bit denser at the start
+      // Each extra obstacle is its own roll that can fail, so a cluster stops at 1, 2, 3 or 4 by chance
+      // instead of landing in one of two sizes. At the normal (dense) level this averages about 2.5, as before.
+      let count = 1, more = THREE.MathUtils.clamp(0.4 + 0.4*earlyAmt + 0.45*difficulty, 0, 0.95);
+      while(count < CLUSTER_MAX && Math.random() < more){ count++; more *= CLUSTER_MORE_DECAY; }
       count = Math.min(count, Math.max(1, Math.floor((hi - lo)/11) + 1));
       const slot = (hi - lo) / count;
       let side = Math.random()<0.5 ? -1 : 1;
@@ -4063,11 +4073,12 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
       // A section can hold more than one thing: one that already has a pit, ramp gap, beam, wall or the like can
       // also get a cluster of red obstacles, kept clear of the gap and of anything already there.
       if(!clusterPlaced && (pit || obstacles.length > 0) && Math.random() < SECOND_HAZARD_CHANCE){
-        // put the cluster on whichever side of the existing hazard has more room
-        let hLo = Infinity, hHi = -Infinity;
-        for(const o of obstacles){ hLo = Math.min(hLo, o.z); hHi = Math.max(hHi, o.z); }
-        if(pit){ hLo = Math.min(hLo, (ramp ? ramp.zNear : pit.start) - 10); hHi = Math.max(hHi, pit.end + 7); }
-        const aLo = hHi + 14, aHi = startZ + CHUNK_LEN - 6, bLo = startZ + 8, bHi = hLo - 14;
+        // put the cluster on whichever side of the existing hazards has more room: after them (from aLo) or before them (up to bHi)
+        let aLo = -Infinity, bHi = Infinity;
+        for(const o of obstacles){ aLo = Math.max(aLo, o.z + 14); bHi = Math.min(bHi, o.z - 14); }
+        // a gap only needs a run-up before its takeoff and room to land after it, less than other hazards ask for
+        if(pit){ aLo = Math.max(aLo, pit.end + GAP_LANDING); bHi = Math.min(bHi, (ramp ? ramp.zNear : pit.start) - GAP_RUNUP); }
+        const aHi = startZ + CHUNK_LEN - 6, bLo = startZ + 8;
         if(aHi - aLo >= bHi - bLo){ if(aHi - aLo >= 8) placeObstacleCluster(aLo, aHi); }
         else if(bHi - bLo >= 8) placeObstacleCluster(bLo, bHi);
       }
@@ -4353,6 +4364,9 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
 
   function updateObstacles(dt){
     runTime += dt;
+    // After a hit, everything that moves stops where it is: a log, sliding crate or dropping crate used to keep going and
+    // pass over the stopped ball while it melted, which hid it.
+    const hitFreeze = state === 'crashing' && (crashType === 'obstacle' || crashType === 'overhead' || crashType === 'post');
     for(const c of chunks.values()){
       // PERF: rail shadow geometry is only drawn into the shadow map while its chunk is within the sun's shadow volume (about 100 units ahead; see SHADOW_LOOKAHEAD).
       if(c.floorMesh){ // floor and rail meshes are built a frame or more after the chunk exists
@@ -4385,18 +4399,22 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
             : edgeFadeFor(dist)));
           o.edgeMat.visible = o.edgeMat.opacity > 0.02;
         }
-        if(o.rolling){
+        if(o.rolling && !hitFreeze){
           o.z -= o.rollSpeed * dt;
           o.rollAngle += (o.rollSpeed*dt) / Math.max(0.3, o.radius);
-          // keep it inside the track width as it rolls into a narrower section
-          const hw = trackHalfWidthAt(o.z), cx = trackCenterAt(o.z);
-          const margin = o.w/2 + 0.4;
-          if(hw*2 > margin*2) o.x = THREE.MathUtils.clamp(o.x, cx-hw+margin, cx+hw-margin);
         }
-        if(o.moving){
+        if(o.moving && !hitFreeze){
+          // a rolling log sways around the middle of the track where it is now, not where it spawned (the track bends)
+          if(o.rolling) o.baseX = trackCenterAt(o.z);
           o.x = o.baseX + Math.sin(runTime*o.speed + o.phase) * o.amp;
         }
-        if(o.bobbing){
+        if(o.rolling && !hitFreeze){
+          // keep it on the track whatever moved it; a log longer than the track is centred on it
+          const hw = trackHalfWidthAt(o.z), cx = trackCenterAt(o.z);
+          const margin = o.w/2 + 0.4;
+          o.x = hw > margin ? THREE.MathUtils.clamp(o.x, cx-hw+margin, cx+hw-margin) : cx;
+        }
+        if(o.bobbing && !hitFreeze){
           // Continuous smooth bob, shaped (sqrt of the raw wave)
           // so each lane only dips "down" for a narrow slice of
           // its cycle - narrow enough that the three lanes never
@@ -6174,7 +6192,8 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   // neither the next calibration nor the next visit walks straight back
   // into it. The idle scene the calibration times is lighter than a run,
   // so on its own it can be optimistic.
-  const CEILING_KEY = 'polygon.playCeiling', CEILING_MS = 30 * 60 * 1000;
+  const CEILING_KEY = 'polygon.playCeiling2', // also an index, same reason
+     CEILING_MS = 30 * 60 * 1000;
   function rememberPlayCeiling(idx){
     try{ localStorage.setItem(CEILING_KEY, JSON.stringify({ idx: Math.min(idx, RENDER_SCALES.length - 1), until: Date.now() + CEILING_MS })); }catch(e){}
   }
