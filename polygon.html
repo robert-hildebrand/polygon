@@ -3,7 +3,25 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>Polygon</title>
+<title>Polygon - Endless 3D Runner Game in Your Browser</title>
+<meta name="description" content="Polygon is an endless 3D runner. Roll down a winding low-poly track, jump gaps, dodge obstacles and build flow to go faster. Play on phone or desktop." />
+<link rel="canonical" href="https://thepolygongame.onrender.com/" />
+<meta name="robots" content="index, follow, max-image-preview:large" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Polygon" />
+<meta property="og:title" content="Polygon" />
+<meta property="og:description" content="Roll down a winding low-poly track, jump gaps, dodge obstacles and build flow to go faster. Play in your browser." />
+<meta property="og:url" content="https://thepolygongame.onrender.com/" />
+<meta property="og:image" content="https://thepolygongame.onrender.com/og-image.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="Polygon" />
+<meta name="twitter:description" content="Roll down a winding low-poly track, jump gaps, dodge obstacles and build flow to go faster. Play in your browser." />
+<meta name="twitter:image" content="https://thepolygongame.onrender.com/og-image.png" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"VideoGame","name":"Polygon","url":"https://thepolygongame.onrender.com/","image":"https://thepolygongame.onrender.com/og-image.png","description":"An endless 3D runner. Roll down a winding low-poly track, jump gaps, dodge obstacles and build flow to go faster.","genre":["Arcade","Endless runner"],"playMode":"SinglePlayer","applicationCategory":"Game","operatingSystem":"Any web browser"}
+</script>
 <meta name="theme-color" content="#0B0813" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="icon-180.png" />
@@ -740,7 +758,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   </div>
   <div class="opt-row">
     <button class="opt-btn" id="btn-slow-start">Slow start</button>
-    <button class="opt-btn" id="btn-glider-ctl">Glider: joystick</button>
+    <button class="opt-btn" id="btn-quality">Quality: Auto</button>
   </div>
 </div>
 
@@ -1377,7 +1395,16 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const deviceIsSlow = () => lowEnd > 0 || smoothedFrameMs > 19;
   const upChecksAllowed = () => !hadSavedTier || !deviceIsSlow();
   let renderScaleIdx = loadScaleIdx(); // start where this device settled last time; if unknown, at the cheapest tier
-  let scaleOverride = null; // set by the profiler's [3] key to pin a scale for testing; null = automatic
+  // The Quality button on the start screen's options and the profiler's [3] key can both pin a scale; null = automatic (the default).
+  const QUALITY_KEY = 'polygon.quality';
+  function loadQuality(){
+    try{
+      const v = localStorage.getItem(QUALITY_KEY);
+      const n = v === null || v === 'auto' ? NaN : parseFloat(v);
+      return RENDER_SCALES.indexOf(n) >= 0 ? n : null;
+    }catch(e){ return null; }
+  }
+  let scaleOverride = loadQuality();
   /* LOW-END MODE, only for a phone that stays under ~25fps at the lowest tier. Level 1 shrinks the shadow map to 1024,
      level 2 also draws at 0.8x of the lowest tier (0.4). Shadows and bloom stay on. A phone that runs fine never gets here. */
   const LOW_END_KEY = 'polygon.lowEnd', LOW_END_KEEP_MS = 30 * 60 * 1000;
@@ -1431,6 +1458,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
       perf.lockIdx = (perf.lockIdx + 1) % PERF_LOCKS.length;
       scaleOverride = PERF_LOCKS[perf.lockIdx];
       applyRenderScale();
+      syncOptButtons();
     }
     else if(n === 4){ perf.bands = !perf.bands; floorBandUniform.value = perf.bands ? 1 : 0; }
     else if(n === 5){ perf.edges = !perf.edges; edgesDebugOff = !perf.edges; }
@@ -4260,6 +4288,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const input = { jumpQueued:false, slamQueued:false };
 
   const FLOW_MAX = 14;
+  const FLOW_DRAIN_PER_SEC = 0.6; // was 0.55
   const FLOW_PASS_MULT = 1.4; // scales every hazard-pass bonus (obstacles, beams, gaps, glider rings); edge-hugging is not scaled
   // Every flow gain is scaled down as the flow level climbs, so levels take longer to earn the higher you are:
   // x1 at level 1, 0.87 at level 2, 0.69 at level 4, 0.57 at level 6, never below FLOW_LEVEL_FLOOR (reached at level 11).
@@ -5184,17 +5213,25 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   const loadFlag = (k, d) => { try{ const v = localStorage.getItem(k); return v === null ? d : v === '1'; }catch(e){ return d; } };
   const saveFlag = (k, v) => { try{ localStorage.setItem(k, v ? '1' : '0'); }catch(e){} };
   let slowStartSetting = loadFlag('polygonSlowStart', false);
-  let gliderJoystick = loadFlag('polygonGliderStick', true);
-  const slowBtn = document.getElementById('btn-slow-start'), stickBtn = document.getElementById('btn-glider-ctl');
+  const gliderJoystick = true; // the glider always uses the joystick now (its on/off button became Quality)
+  const slowBtn = document.getElementById('btn-slow-start'), qualityBtn = document.getElementById('btn-quality');
+  const QUALITY_CHOICES = [null].concat(RENDER_SCALES); // Auto first, then 100% down to the cheapest
+  const qualityLabel = (v) => v === null ? 'Auto' : Math.round(v * 100) + '%';
   function syncOptButtons(){
     slowBtn.textContent = 'Slow start: ' + (slowStartSetting ? 'on' : 'off');
     slowBtn.classList.toggle('on', slowStartSetting);
-    stickBtn.textContent = 'Glider: ' + (gliderJoystick ? 'joystick' : 'classic');
-    stickBtn.classList.toggle('on', gliderJoystick);
+    qualityBtn.textContent = 'Quality: ' + qualityLabel(scaleOverride);
+    qualityBtn.classList.toggle('on', scaleOverride !== null); // lit when a fixed quality is chosen
   }
   function flashOpt(btn){ btn.classList.remove('flash'); void btn.offsetWidth; btn.classList.add('flash'); } // a pop with a ring and a glint when toggled
   slowBtn.addEventListener('click', ()=>{ slowStartSetting = !slowStartSetting; saveFlag('polygonSlowStart', slowStartSetting); syncOptButtons(); flashOpt(slowBtn); });
-  stickBtn.addEventListener('click', ()=>{ gliderJoystick = !gliderJoystick; saveFlag('polygonGliderStick', gliderJoystick); syncOptButtons(); flashOpt(stickBtn); });
+  qualityBtn.addEventListener('click', ()=>{
+    scaleOverride = QUALITY_CHOICES[(QUALITY_CHOICES.indexOf(scaleOverride) + 1) % QUALITY_CHOICES.length];
+    try{ localStorage.setItem(QUALITY_KEY, scaleOverride === null ? 'auto' : String(scaleOverride)); }catch(e){}
+    applyRenderScale();
+    if(scaleOverride === null){ calibrationDone = false; runCalibration(); } // back to Auto: time the phone again and pick a tier
+    syncOptButtons(); flashOpt(qualityBtn);
+  });
   syncOptButtons();
 
   var slowPopTimer = 0;
@@ -5455,7 +5492,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
           ball.flow = 0;
         }
       } else {
-        ball.flow = Math.max(0, ball.flow - dt*0.55);
+        ball.flow = Math.max(0, ball.flow - dt*FLOW_DRAIN_PER_SEC);
       }
 
       const leftHeld = keyState.left || touchState.left;
@@ -6304,7 +6341,7 @@ if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   }
   // Runs on the start screen at load and after each game over: the device's speed changes (heat, battery saver, other load).
   function runCalibration(){
-    if(calibrationDone || calibrating  || (state !== 'start' && state !== 'gameover')) return;
+    if(scaleOverride !== null || calibrationDone || calibrating  || (state !== 'start' && state !== 'gameover')) return; // a pinned quality has nothing to calibrate
     calibrating = true;
     // No on-screen message: it's brief, and a popup over the start
     // screen looked messy. A frame is let through first so the start
